@@ -383,6 +383,12 @@ def run(api, *, state_path=None, plan_path, media_root="/Anime", catalog=None,
         summary["unknown_percent"] = round(100 * len(unknown) / total, 2)
         summary["additional_links_for_5pct"] = max(0, len(unknown) - int(total * 0.05))
     safe_plan, rejected = keep_safe_rows(plan, eligible)
+    # A previous targeted E09 request may be queued in Shoko, while the
+    # file still appears Unrecognized. Never let a fresh import event or
+    # startup discovery repeat that request.
+    from episode_catalog_retry import suppress_attempted_links
+    safe_plan, suppressed = suppress_attempted_links(plan_path, safe_plan)
+    summary["prior_episode_retry_attempts_suppressed"] = suppressed
     summary["approved_for_auto"] = sum(len(g["files"]) for g in safe_plan["groups"])
     summary["needs_review"] = rejected
     if rejected:
