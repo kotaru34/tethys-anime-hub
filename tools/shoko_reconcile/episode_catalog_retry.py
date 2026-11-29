@@ -216,6 +216,30 @@ def scoped_sibling_reference(api, plan):
     return sibling_index(api, records=records.values())
 
 
+def suppress_attempted_links(plan_path, safe_plan):
+    """Stop a later FileDetected/discovery pass from repeating a targeted POST.
+
+    Shoko can keep a successfully queued manual XRef in Unrecognized while
+    the database job runs. The durable per-file attempt record always wins
+    over a fresh planner proposal until an operator resolves an uncertainty.
+    """
+    attempts=read_attempts(attempts_path(plan_path))["attempts"]
+    if not attempts:
+        return safe_plan, 0
+    suppressed=0
+    groups=[]
+    for group in safe_plan.get("groups",[]):
+        remaining=[]
+        for row in group.get("files",[]):
+            if str(row.get("file_id")) in attempts:
+                suppressed+=1
+                continue
+            remaining.append(row)
+        if remaining:
+            groups.append({**group,"files":remaining,"count":len(remaining)})
+    return {**safe_plan,"groups":groups}, suppressed
+
+
 def retry_ready(api, plan_path, *, do_apply, delay=0):
     """Replay only the newly available, previously safe file-to-episode rows."""
     ready, count = probe(api, plan_path)
