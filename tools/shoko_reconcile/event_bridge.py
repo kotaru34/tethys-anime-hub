@@ -52,6 +52,9 @@ def retry_delay_for(result, *, metadata_retry_seconds=60):
             or result.get("awaiting_tv_metadata", 0)
             or result.get("errors", 0)):
         return metadata_retry_seconds
+    if result.get("pending_anidb_episode_targets", 0):
+        # Local Shoko-only metadata poll, NOT an AniDB network refresh.
+        return 300
     return None
 
 
@@ -70,6 +73,7 @@ class Coordinator:
         self.refresh_requests = {}
         self.tv_pending_aids = set()
         self.tv_watch_polls = 0
+        self.catalog_pending_targets = 0
         self.pending = threading.Event()
         self.last_unknown_count = None
         self.worker = threading.Thread(target=self.process, name="shoko-fallback", daemon=True)
@@ -102,6 +106,8 @@ class Coordinator:
         self.last_unknown_count = result.get("currently_unrecognized")
         self.tv_pending_aids = set(result.get("pending_tv_metadata_aids") or [])
         self.tv_watch_polls = 0
+        self.catalog_pending_targets = int(
+            result.get("pending_anidb_episode_targets") or 0)
         print(json.dumps(result, sort_keys=True), flush=True)
         return result
 
@@ -149,6 +155,14 @@ class Coordinator:
             self.tv_pending_aids.clear()
         return False
 
+    def retry_deferred_episode_catalog(self):
+        """Probe saved E09 targets by AniDB work ID; no global title search."""
+        from episode_catalog_retry import retry_ready
+        result = retry_ready(self.api, self.plan_path, do_apply=self.do_apply)
+        print(json.dumps({**result, "episode_catalog_retry": True},
+                         sort_keys=True), flush=True)
+        return result
+
     def process(self):
         retry_delay = None
         retry_kind = None
@@ -166,10 +180,21 @@ class Coordinator:
                         retry_delay = None
                         retry_kind = None
                     elif not self.tv_pending_aids:
-                        retry_delay = None
-                        retry_kind = None
+                        retry_kind = (
+                            "episode_catalog" if self.catalog_pending_targets
+                            else None)
+                        retry_delay = 300 if retry_kind else None
                     else:
                         retry_delay = 60
+                    continue
+                if not signaled and retry_kind == "episode_catalog":
+                    # Shoko did not emit a new FileDetected after a forced
+                    # AniDB metadata update. Probe only known missing
+                    # work/episode pairs, then replay their saved safe rows.
+                    result = self.retry_deferred_episode_catalog()
+                    self.catalog_pending_targets = result["still_absent"]
+                    retry_delay = 300 if self.catalog_pending_targets else None
+                    retry_kind = "episode_catalog" if retry_delay else None
                     continue
                 if not signaled and retry_kind == "metadata":
                     result = self.retry_pending_metadata()
@@ -199,6 +224,7 @@ class Coordinator:
                     "metadata" if result.get("awaiting_series_refresh", 0)
                     or result.get("errors", 0)
                     else "tv_metadata" if result.get("awaiting_tv_metadata", 0)
+                    else "episode_catalog" if self.catalog_pending_targets
                     else None)
                 if retry_delay is not None:
                     print(f"Metadata recheck in up to {retry_delay}s "
