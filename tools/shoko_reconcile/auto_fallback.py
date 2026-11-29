@@ -283,6 +283,12 @@ def run(api, *, state_path=None, plan_path, media_root="/Anime", catalog=None,
                "approved_for_auto": 0,
                "needs_review": 0, "submitted": 0}
     if not eligible:
+        # Drop stale missing-episode watches on a clean current inventory.
+        # Retain the durable POST journal: unknown async acknowledgements
+        # must never be resubmitted after a restart.
+        if plan_path is not None:
+            from episode_catalog_retry import save_candidates
+            save_candidates(plan_path, {"version":2,"groups":[]}, [])
         return summary
     # Do NOT wait for Shoko's global queue to become empty. It includes
     # non-blocking image/creator/character fetches which may take hours.
@@ -335,12 +341,19 @@ def run(api, *, state_path=None, plan_path, media_root="/Anime", catalog=None,
         summary["pending_tv_metadata_aids"] = tv_evidence.get("pending_tv_metadata_aids") or []
     except Exception as exc:
         summary["verified_tv_batch_error"] = f"{type(exc).__name__}: {exc}"
-    # Any remaining sibling E13+ whose episode does not exist in its
-    # original work must remain review; applying it would only defer forever.
+    # Retain a PRIVATE original proof snapshot before any absent-episode
+    # safety demotions remove the candidate work ID. This is never an
+    # authorization to link until the exact local AniDB episode exists.
+    from copy import deepcopy
+    pre_missing_plan = deepcopy(plan)
+    missing_catalog_candidates = []
+    # Sibling consensus has a separate absence gate; preserve that case
+    # too, otherwise a legitimate E09 would never reach the retry watcher.
     try:
         from local_siblings import demote_nonexistent_sibling_episodes
         summary["out_of_range_siblings_demoted"] = demote_nonexistent_sibling_episodes(
-            api, plan, reference=sibling_reference)
+            api, plan, reference=sibling_reference,
+            missing_candidates=missing_catalog_candidates)
     except Exception as exc:
         summary["sibling_episode_check_error"] = f"{type(exc).__name__}: {exc}"
     # Do not repeatedly approve a nonexistent E02..E05 when Shoko already
@@ -348,11 +361,17 @@ def run(api, *, state_path=None, plan_path, media_root="/Anime", catalog=None,
     # missing/in-flight metadata still passes through the refresh path.
     try:
         missing = demote_missing_anidb_episodes(api, plan, eligible)
+        missing_catalog_candidates.extend(missing)
         summary["missing_anidb_episodes_demoted"] = len(missing)
         if missing:
             summary["missing_anidb_episode_examples"] = missing[:4]
     except Exception as exc:
         summary["missing_episode_check_error"] = f"{type(exc).__name__}: {exc}"
+    # Only precisely prevalidated work/episode candidates enter this local
+    # watch. No repeated title search is needed when Shoko later learns E09.
+    from episode_catalog_retry import save_candidates
+    summary["pending_anidb_episode_targets"] = save_candidates(
+        plan_path, pre_missing_plan, missing_catalog_candidates)
     # Keep a current, read-only-to-operators inspection snapshot even when
     # *nothing* qualifies for auto-link. This is the critical case when
     # unknowns exceed the configured quality target.
