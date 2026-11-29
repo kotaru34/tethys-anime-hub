@@ -22,10 +22,17 @@ def _path_key(rel):
     return pure.parent.as_posix()
 
 
-def sibling_index(api):
-    """Index recognized file-level XRefs per *exact* parent directory."""
+def sibling_index(api, *, records=None):
+    """Index recognized XRefs per exact parent directory.
+
+    Default initial discovery reads the indexed Shoko file list. A deferred
+    episode retry instead passes only records from the exact directory's
+    bounded PathRegex result, without enumerating the entire library.
+    """
     index = defaultdict(lambda: {"work_ids": set(), "anchors": []})
-    for record in api.pages("/File", {"include": "XRefs"}):
+    source = (api.pages("/File", {"include": "XRefs"})
+              if records is None else records)
+    for record in source:
         fid = record.get("ID")
         refs = record.get("SeriesIDs") or []
         if not refs:
@@ -125,7 +132,8 @@ def promote_linked_siblings(api, plan, eligible, *, reference=None):
             promoted += 1
     return promoted
 
-def demote_nonexistent_sibling_episodes(api, plan, *, reference=None):
+def demote_nonexistent_sibling_episodes(api, plan, *, reference=None,
+                                        missing_candidates=None):
     """Reject sibling E-number guesses not actually present in that AniDB work.
 
     This prevents an E13 OVA in a 12-episode TV and an absolute E14..26 in
@@ -156,6 +164,14 @@ def demote_nonexistent_sibling_episodes(api, plan, *, reference=None):
             # If a local series is not ready yet, do not fabricate its
             # episode list. apply() will request metadata and defer.
             if episodes is not None and ("Episode", ep) not in episodes:
+                # The online AniDB episode list can lag a newly downloaded
+                # E09. Preserve separately *only* otherwise valid numbered
+                # TV sibling proof for an exact episode-appearance watch.
+                # This does NOT authorize linking until E09 actually exists.
+                if not invalid and missing_candidates is not None:
+                    missing_candidates.append({
+                        "file_id":row["file_id"],"anidb_id":aid,
+                        "episode":ep,"type":"Episode"})
                 invalid = True
             if invalid:
                 row["target_anidb_id"] = None
